@@ -23,14 +23,9 @@ from firebase_cloudinary import (
     upload_image_to_cloudinary,
 )
 from pdf_parser import (
-    extract_answer_key_text,
     get_sample_csv_template,
-    list_gemini_models,
     parse_excel_csv_zero_api,
-    parse_pdf_chunk_with_gemini,
-    parse_pdf_chunks_in_parallel,
     parse_pdf_zero_api,
-    split_pdf_into_chunks,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -59,52 +54,12 @@ st.set_page_config(
 
 def _init_session_state() -> None:
     defaults: dict[str, Any] = {
-        "gemini_api_key": st.session_state.get("gemini_api_key", "") or "",
-        "available_models": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-1.5-flash"],
-        "selected_model": "gemini-3.8-flash",
         "extracted_questions": [],
         "last_test_doc": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
-
-    # Sanitize if browser session cached a deprecated or invalid model alias
-    cur_model = str(st.session_state.get("selected_model", "")).strip()
-    if cur_model.startswith("models/"):
-        cur_model = cur_model.removeprefix("models/")
-    if cur_model in (
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-flash-latest",
-        "gemini-1.5-flash-8b",
-        "gemini-1.5-pro",
-        "models/gemini-2.5-flash",
-        "models/gemini-2.0-flash",
-        "models/gemini-flash-latest",
-        "models/gemini-1.5-pro",
-        "",
-    ) or cur_model.endswith("-8b"):
-        st.session_state["selected_model"] = "gemini-3.8-flash"
-
-    raw_available = st.session_state.get("available_models", [])
-    st.session_state["available_models"] = [
-        m for m in raw_available
-        if m not in (
-            "gemini-2.5-flash",
-            "gemini-2.0-flash",
-            "gemini-flash-latest",
-            "gemini-1.5-flash-8b",
-            "gemini-1.5-pro",
-            "models/gemini-2.5-flash",
-            "models/gemini-2.0-flash",
-            "models/gemini-flash-latest",
-            "models/gemini-1.5-pro",
-        )
-        and not m.endswith("-8b")
-    ]
-    if not st.session_state["available_models"]:
-        st.session_state["available_models"] = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-1.5-flash"]
 
 
 def _save_env_var(key: str, value: str) -> None:
@@ -117,91 +72,13 @@ def _option_label(idx: int) -> str:
     return chr(65 + idx) if idx < 26 else f"Opt{idx + 1}"
 
 
-def _render_sidebar() -> tuple[str, str, dict[str, str]]:
+def _render_sidebar() -> dict[str, str]:
     with st.sidebar:
         st.title("📘 TestMitra AI")
-        st.caption("Admin Panel • Strict PDF-to-Test Parser")
+        st.caption("Admin Panel • Fast Question Extraction & Test Publishing")
         st.divider()
 
-        st.subheader("1. Google Gemini API")
-        env_key = _get_env("GEMINI_API_KEY")
-        api_key = st.text_input(
-            "Gemini API Key",
-            value=st.session_state["gemini_api_key"] or env_key,
-            type="password",
-            help="Saved locally in admin_panel/.env",
-        )
-        if api_key and api_key != env_key:
-            _save_env_var("GEMINI_API_KEY", api_key)
-        st.session_state["gemini_api_key"] = api_key
-
-        if st.button("Refresh Gemini Models", use_container_width=True, disabled=not api_key):
-            try:
-                models, default_model = list_gemini_models(api_key)
-                st.session_state["available_models"] = models
-                st.session_state["selected_model"] = default_model
-                st.success(f"Loaded {len(models)} models.")
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"Failed to list models: {exc}")
-
-        if api_key and (not st.session_state.get("available_models") or st.session_state.get("_last_checked_key") != api_key):
-            try:
-                models, default_model = list_gemini_models(api_key)
-                st.session_state["available_models"] = models
-                st.session_state["selected_model"] = default_model
-                st.session_state["_last_checked_key"] = api_key
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"Could not fetch models: {exc}")
-        elif not api_key:
-            st.caption("👆 Enter your Gemini API Key above to fetch all available models.")
-
-        raw_opts = st.session_state.get("available_models") or [st.session_state.get("selected_model", "gemini-3.8-flash")]
-        model_options = [
-            m
-            for m in raw_opts
-            if m
-            not in (
-                "gemini-2.5-flash",
-                "gemini-2.0-flash",
-                "gemini-flash-latest",
-                "gemini-1.5-flash-8b",
-                "gemini-1.5-pro",
-                "models/gemini-2.5-flash",
-                "models/gemini-2.0-flash",
-                "models/gemini-flash-latest",
-                "models/gemini-1.5-pro",
-            )
-            and not m.endswith("-8b")
-        ]
-        if not model_options:
-            model_options = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-1.5-flash"]
-
-        if st.session_state.get("selected_model") not in model_options:
-            st.session_state["selected_model"] = model_options[0]
-
-        default_idx = (
-            model_options.index(st.session_state["selected_model"])
-            if st.session_state["selected_model"] in model_options
-            else 0
-        )
-        selected_model = st.selectbox("Gemini Model (client.models.list)", model_options, index=default_idx)
-        st.session_state["selected_model"] = selected_model
-
-        st.divider()
-        st.subheader("2. Cloudinary (DI/Reasoning Images)")
-        cloud_name = st.text_input("Cloud Name", value=_get_env("CLOUDINARY_CLOUD_NAME"))
-        upload_preset = st.text_input("Unsigned Upload Preset", value=_get_env("CLOUDINARY_UPLOAD_PRESET"))
-        c_key = st.text_input("API Key (if signed)", value=_get_env("CLOUDINARY_API_KEY"), type="password")
-        c_secret = st.text_input("API Secret (if signed)", value=_get_env("CLOUDINARY_API_SECRET"), type="password")
-        if st.button("Save Cloudinary Settings", use_container_width=True):
-            _save_env_var("CLOUDINARY_CLOUD_NAME", cloud_name)
-            _save_env_var("CLOUDINARY_UPLOAD_PRESET", upload_preset)
-            _save_env_var("CLOUDINARY_API_KEY", c_key)
-            _save_env_var("CLOUDINARY_API_SECRET", c_secret)
-            st.success("Saved to .env")
-
-        st.divider()
-        st.subheader("3. Firebase Firestore")
+        st.subheader("1. Firebase Firestore")
         has_secrets = False
         try:
             if hasattr(st, "secrets") and "firebase_service_account" in st.secrets:
@@ -229,13 +106,26 @@ def _render_sidebar() -> tuple[str, str, dict[str, str]]:
                 st.success("Saved serviceAccountKey.json!")
                 st.rerun()
 
+        st.divider()
+        st.subheader("2. Cloudinary (DI / Reasoning Images)")
+        cloud_name = st.text_input("Cloud Name", value=_get_env("CLOUDINARY_CLOUD_NAME"))
+        upload_preset = st.text_input("Unsigned Upload Preset", value=_get_env("CLOUDINARY_UPLOAD_PRESET"))
+        c_key = st.text_input("API Key (if signed)", value=_get_env("CLOUDINARY_API_KEY"), type="password")
+        c_secret = st.text_input("API Secret (if signed)", value=_get_env("CLOUDINARY_API_SECRET"), type="password")
+        if st.button("Save Cloudinary Settings", use_container_width=True):
+            _save_env_var("CLOUDINARY_CLOUD_NAME", cloud_name)
+            _save_env_var("CLOUDINARY_UPLOAD_PRESET", upload_preset)
+            _save_env_var("CLOUDINARY_API_KEY", c_key)
+            _save_env_var("CLOUDINARY_API_SECRET", c_secret)
+            st.success("Saved to .env")
+
     cloudinary_cfg = {
         "cloud_name": cloud_name,
         "upload_preset": upload_preset,
         "api_key": c_key,
         "api_secret": c_secret,
     }
-    return api_key, selected_model, cloudinary_cfg
+    return cloudinary_cfg
 
 
 def _get_env(name: str) -> str:
@@ -351,7 +241,7 @@ def _render_question_editor(idx: int, q: dict[str, Any], cloudinary_cfg: dict[st
         )
 
 
-def _render_converter_tab(api_key: str, selected_model: str, cloudinary_cfg: dict[str, str]) -> None:
+def _render_converter_tab(cloudinary_cfg: dict[str, str]) -> None:
     st.subheader("Test Configuration")
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -379,88 +269,49 @@ def _render_converter_tab(api_key: str, selected_model: str, cloudinary_cfg: dic
     }
 
     st.divider()
-    import_mode = st.radio(
-        "⚡ Choose Extraction Engine",
-        [
-            "⚡ Zero-API Direct Mode (No API Key Required • 0.2s Instant • PDF / Excel / CSV)",
-            "🤖 AI Vision Mode (Gemini API • High-Speed Parallel • For Scanned Photos)",
-        ],
-        horizontal=True,
-    )
+    st.subheader("⚡ Fast Question Extraction & Import (Zero-API • 0.2s • PDF / Excel / CSV)")
+    st.info("🟢 **100% Free & Fast:** किसी API Key की आवश्यकता नहीं है! डिजिटल PDF या Excel / CSV फ़ाइल अपलोड करें, 0.2 सेकंड में सभी प्रश्न तैयार हो जाएँगे।")
 
-    if "Zero-API" in import_mode:
-        st.info("🟢 **Zero-API Benefits:** किसी API Key की आवश्यकता नहीं, शून्य लागत, कभी कोई 503/429 एरर नहीं, और 0.2 सेकंड में 100 सवाल लोड!")
-        f1, f2 = st.columns([3, 1])
-        with f1:
-            uploaded_file = st.file_uploader(
-                "Upload Digital PDF or Excel/CSV (Questions with A/B/C/D + Answer + Explanation)",
-                type=["pdf", "xlsx", "xls", "csv"],
-            )
-        with f2:
-            st.markdown("**Sample Template**")
-            sample_csv = get_sample_csv_template()
-            st.download_button(
-                "📥 Download CSV Template",
-                data=sample_csv.encode("utf-8"),
-                file_name="testmitra_sample_questions.csv",
-                mime="text/csv",
-                help="इस टेम्प्लेट में सवाल भरकर अपलोड करें, 1 सेकंड में 100 सवाल टेस्ट तैयार हो जाएंगे!",
-                use_container_width=True,
-            )
+    f1, f2 = st.columns([3, 1])
+    with f1:
+        uploaded_file = st.file_uploader(
+            "Upload Digital PDF or Excel/CSV (Questions with A/B/C/D + Answer + Explanation)",
+            type=["pdf", "xlsx", "xls", "csv"],
+        )
+    with f2:
+        st.markdown("**Sample Template**")
+        sample_csv = get_sample_csv_template()
+        st.download_button(
+            "📥 Download CSV Template",
+            data=sample_csv.encode("utf-8"),
+            file_name="testmitra_sample_questions.csv",
+            mime="text/csv",
+            help="इस टेम्पलेट में सवाल भरकर अपलोड करें, 1 सेकंड में 100 सवाल टेस्ट तैयार हो जाएंगे!",
+            use_container_width=True,
+        )
 
-        if st.button("⚡ Parse & Load Questions (Instant 0.2s)", type="primary", disabled=(uploaded_file is None)):
-            try:
-                fname = uploaded_file.name.lower()
-                fbytes = uploaded_file.getvalue()
-                if fname.endswith((".xlsx", ".xls", ".csv")):
-                    extracted = parse_excel_csv_zero_api(fbytes, uploaded_file.name)
-                else:
-                    extracted = parse_pdf_zero_api(fbytes)
-                if not extracted:
-                    st.warning("No questions could be extracted. Please ensure the file has questions and options (A, B, C, D) or use the CSV template.")
-                else:
-                    st.session_state["extracted_questions"] = extracted
-                    st.success(f"✅ Instant Success! Extracted {len(extracted)} questions with 0 API calls in 0.2 seconds!")
-                    st.rerun()
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"Zero-API parsing failed: {exc}")
-
-    else:
-        st.subheader("🤖 Strict Gemini OCR Parser (temperature = 0.0, Parallel Multi-Chunk)")
-        u1, u2 = st.columns(2)
-        with u1:
-            q_pdf = st.file_uploader("Upload Question Paper PDF (Required)", type=["pdf"])
-        with u2:
-            ans_pdf = st.file_uploader("Upload Answer Key PDF (Optional)", type=["pdf"])
-
-        if st.button("🚀 Parse PDF Verbatim (High-Speed Parallel)", type="primary", disabled=(q_pdf is None or not api_key)):
-            try:
-                answer_text = extract_answer_key_text(ans_pdf.getvalue()) if ans_pdf is not None else ""
-                chunks = split_pdf_into_chunks(q_pdf.getvalue(), chunk_size=5)
-                progress = st.progress(0, text=f"⚡ Splitting PDF into {len(chunks)} chunks & launching parallel engine (max_workers=3)...")
-
-                def _update_progress(completed: int, total: int, status_msg: str) -> None:
-                    progress.progress(completed / total, text=f"⚡ Parallel OCR: {status_msg}")
-
-                all_questions = parse_pdf_chunks_in_parallel(
-                    api_key=api_key,
-                    model_name=selected_model,
-                    chunks=chunks,
-                    answer_key_text=answer_text,
-                    max_workers=3,
-                    progress_callback=_update_progress,
-                )
-                st.session_state["extracted_questions"] = all_questions
-                progress.empty()
-                st.success(f"🚀 Speed Boost Complete! Extracted {len(all_questions)} questions across {len(chunks)} chunks in parallel.")
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"PDF parsing failed: {exc}")
-                if "503" in str(exc) or "unavailable" in str(exc).lower() or "high demand" in str(exc).lower():
-                    st.warning("💡 **503 High Demand Solution:** Google के इस मॉडल पर अस्थायी रूप से सर्वर लोड ज़्यादा है। बाएँ साइडबार (Sidebar) में Model Dropdown से `gemini-4-hydrogen` या `gemini-3.8-flash` चुनें और दोबारा 'Parse' पर क्लिक करें!")
+    if st.button("⚡ Parse & Load Questions (Instant 0.2s)", type="primary", disabled=(uploaded_file is None)):
+        try:
+            fname = uploaded_file.name.lower()
+            fbytes = uploaded_file.getvalue()
+            if fname.endswith((".xlsx", ".xls", ".csv")):
+                extracted = parse_excel_csv_zero_api(fbytes, uploaded_file.name)
+            else:
+                extracted = parse_pdf_zero_api(fbytes)
+            if not extracted:
+                st.warning("No questions could be extracted. Please ensure the file has questions and options (A, B, C, D) or use the CSV template.")
+            else:
+                st.session_state["extracted_questions"] = extracted
+                st.success(f"✅ Instant Success! Extracted {len(extracted)} questions with 0 API calls in 0.2 seconds!")
+                st.rerun()
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Extraction failed: {exc}")
+            if "scanned image" in str(exc).lower():
+                st.warning("⚠️ **Scanned PDF Notice:** इस PDF में सेलेक्टेबल टेक्स्ट नहीं मिला (स्कैंड इमेज)। कृपया ऊपर 'Download CSV Template' बटन से एक्सेल/सीएसवी शीट डाउनलोड करें और उसमें सवाल भरकर अपलोड करें — 0.2 सेकंड में 100 सवाल लोड हो जाएंगे!")
 
     questions: list[dict[str, Any]] = st.session_state["extracted_questions"]
     if not questions:
-        st.info("Upload a Question Paper PDF and click **Parse PDF Verbatim** to preview, edit, and publish.")
+        st.info("Upload a Question Paper PDF or Excel/CSV and click **Parse & Load Questions** to preview, edit, and publish.")
         return
 
     st.divider()
@@ -885,7 +736,7 @@ def _render_app_config_tab() -> None:
 
 def main() -> None:
     _init_session_state()
-    api_key, selected_model, cloudinary_cfg = _render_sidebar()
+    cloudinary_cfg = _render_sidebar()
 
     st.title("TestMitra AI — Admin Mission Control")
     tab1, tab2, tab3, tab4 = st.tabs([
@@ -895,7 +746,7 @@ def main() -> None:
         "🚩 Student Error Reports",
     ])
     with tab1:
-        _render_converter_tab(api_key, selected_model, cloudinary_cfg)
+        _render_converter_tab(cloudinary_cfg)
     with tab2:
         _render_manage_tests_tab()
     with tab3:
