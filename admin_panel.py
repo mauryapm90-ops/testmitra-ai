@@ -74,11 +74,15 @@ def _init_session_state() -> None:
     if cur_model.startswith("models/"):
         cur_model = cur_model.removeprefix("models/")
     if cur_model in (
+        "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-flash-latest",
         "gemini-1.5-flash-8b",
+        "gemini-1.5-pro",
+        "models/gemini-2.5-flash",
         "models/gemini-2.0-flash",
         "models/gemini-flash-latest",
+        "models/gemini-1.5-pro",
         "",
     ) or cur_model.endswith("-8b"):
         st.session_state["selected_model"] = "gemini-3.8-flash"
@@ -87,11 +91,15 @@ def _init_session_state() -> None:
     st.session_state["available_models"] = [
         m for m in raw_available
         if m not in (
+            "gemini-2.5-flash",
             "gemini-2.0-flash",
             "gemini-flash-latest",
             "gemini-1.5-flash-8b",
+            "gemini-1.5-pro",
+            "models/gemini-2.5-flash",
             "models/gemini-2.0-flash",
             "models/gemini-flash-latest",
+            "models/gemini-1.5-pro",
         )
         and not m.endswith("-8b")
     ]
@@ -153,11 +161,15 @@ def _render_sidebar() -> tuple[str, str, dict[str, str]]:
             for m in raw_opts
             if m
             not in (
+                "gemini-2.5-flash",
                 "gemini-2.0-flash",
                 "gemini-flash-latest",
                 "gemini-1.5-flash-8b",
+                "gemini-1.5-pro",
+                "models/gemini-2.5-flash",
                 "models/gemini-2.0-flash",
                 "models/gemini-flash-latest",
+                "models/gemini-1.5-pro",
             )
             and not m.endswith("-8b")
         ]
