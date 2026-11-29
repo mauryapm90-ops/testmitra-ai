@@ -488,7 +488,7 @@ def parse_pdf_zero_api(pdf_bytes: bytes) -> list[dict[str, Any]]:
     if not full_text.strip():
         raise ValueError(
             "This PDF appears to be a scanned image without selectable text. "
-            "Please use 'AI Vision Mode (Gemini API)' to OCR scanned PDFs, or upload a digital PDF."
+            "Please upload a digital PDF or use the Excel/CSV template."
         )
 
     # Split full text into question blocks based on standard question prefixes
