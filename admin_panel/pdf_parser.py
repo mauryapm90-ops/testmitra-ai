@@ -95,18 +95,22 @@ def list_gemini_models(api_key: str) -> tuple[list[str], str]:
             pass
 
     # Reliable active modern models (Gemini 3.8 Flash is the primary standard model)
-    guaranteed = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-1.5-flash"]
+    guaranteed = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-1.5-flash"]
     unique = list(dict.fromkeys(models + guaranteed))
     unique = [
         m
         for m in unique
         if m
         not in (
+            "gemini-2.5-flash",
             "gemini-2.0-flash",
             "gemini-flash-latest",
             "gemini-1.5-flash-8b",
+            "gemini-1.5-pro",
+            "models/gemini-2.5-flash",
             "models/gemini-2.0-flash",
             "models/gemini-flash-latest",
+            "models/gemini-1.5-pro",
         )
         and not m.endswith("-8b")
     ]
@@ -145,11 +149,15 @@ def parse_pdf_chunk_with_gemini(
     if clean_model.startswith("models/"):
         clean_model = clean_model.removeprefix("models/")
     if clean_model in (
+        "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-flash-latest",
         "gemini-1.5-flash-8b",
+        "gemini-1.5-pro",
+        "models/gemini-2.5-flash",
         "models/gemini-2.0-flash",
         "models/gemini-flash-latest",
+        "models/gemini-1.5-pro",
         "",
     ) or clean_model.endswith("-8b"):
         clean_model = "gemini-3.8-flash"
@@ -255,11 +263,15 @@ def parse_pdf_chunks_in_parallel(
     if sanitized_model.startswith("models/"):
         sanitized_model = sanitized_model.removeprefix("models/")
     if sanitized_model in (
+        "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-flash-latest",
         "gemini-1.5-flash-8b",
+        "gemini-1.5-pro",
+        "models/gemini-2.5-flash",
         "models/gemini-2.0-flash",
         "models/gemini-flash-latest",
+        "models/gemini-1.5-pro",
         "",
     ) or sanitized_model.endswith("-8b"):
         sanitized_model = "gemini-3.8-flash"
@@ -268,7 +280,6 @@ def parse_pdf_chunks_in_parallel(
     fallback_pool = [
         "gemini-3.8-flash",
         "gemini-4-hydrogen",
-        "gemini-2.5-flash",
         "gemini-1.5-flash",
     ]
     for fb in fallback_pool:
@@ -282,11 +293,15 @@ def parse_pdf_chunks_in_parallel(
             active_model = model_cascade[min(attempt, len(model_cascade) - 1)]
             if (
                 active_model in (
+                    "gemini-2.5-flash",
                     "gemini-2.0-flash",
                     "gemini-flash-latest",
                     "gemini-1.5-flash-8b",
+                    "gemini-1.5-pro",
+                    "models/gemini-2.5-flash",
                     "models/gemini-2.0-flash",
                     "models/gemini-flash-latest",
+                    "models/gemini-1.5-pro",
                 )
                 or active_model.endswith("-8b")
             ):
