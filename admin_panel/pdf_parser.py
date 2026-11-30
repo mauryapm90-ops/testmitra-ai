@@ -136,7 +136,7 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
     # 5. Extract options: parenthesized or bracketed (A)/(B)/(C)/(D) or (1)/(2)/(3)/(4) or (क)/(ख)/(ग)/(घ)
     opt_matches = list(
         re.finditer(
-            r"(?:^|[\n\s\)\.\,])[\(\[]([A-Da-d1-4क-घ])[\)\]]\s*",
+            r"[\(\[]([A-Da-d1-4क-घ])[\)\]]\s*",
             content,
         )
     )
