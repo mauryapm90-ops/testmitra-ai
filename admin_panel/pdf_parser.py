@@ -93,7 +93,7 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
     # 1. Answer Index Detection (Strict delimiter required like :, -, = to avoid matching 'उत्तर प्रदेश')
     ans_idx = -1
     ans_match = re.search(
-        r"(?:^|\n|\s)(?:उत्तर|Ans(?:wer)?|Correct\s*Option)\s*[:=\-\]\)]\s*[\(\[]?([A-Da-d1-4क-घ])[\)\]]?",
+        r"(?:^|\n|\s)(?:सही\s*उत्तर|उत्तर|Ans(?:wer)?|Correct\s*Option)\s*[:=\-\]\)]\s*[\(\[]?([A-Da-d1-4क-घ])[\)\]]?",
         b,
         re.IGNORECASE,
     )
@@ -119,16 +119,16 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
     # 3. Strip Answer & Explanation lines to isolate question and options
     content = b
     cut_match = re.search(
-        r"(?:^|\n|\s)(?:(?:उत्तर|Ans(?:wer)?|Correct\s*Option)\s*[:=\-\]\)]|(?:व्याख्या|Explanation|हल|Solution)\s*[:=\-\]\)])",
+        r"(?:^|\n|\s)(?:(?:सही\s*उत्तर|Ans(?:wer)?|Correct\s*Option)\s*[:=\-\]\)]|उत्तर\s*[:=]\s*[\(\[]?[A-Da-d1-4क-घ]|उत्तर\s*-\s*[\(\[]?[A-Da-d1-4क-घ]|(?:व्याख्या|Explanation|हल|Solution)\s*[:=\-\]\)])",
         content,
         re.IGNORECASE,
     )
     if cut_match:
         content = content[: cut_match.start()].strip()
 
-    # 4. Remove leading question numbering (e.g. '1. ', 'Q1. ', 'प्र. 1')
+    # 4. Remove leading question numbering (e.g. '1. ', 'Q1. ', 'प्र. 1', 'प्र.1.')
     content = re.sub(
-        r"^(?:Q(?:uestion)?\.?\s*\d+|\d{1,4}[\.\)]|प्र(?:श्न)?\.?\s*\d+)[\s:\.\-]*",
+        r"^(?:Q(?:uestion)?\.?\s*\d+|\d{1,4}[\.\)]|प्र(?:श्न)?\.?\s*\d+[\.\)]?)[\s:\.\-]*",
         "",
         content,
     ).strip()
@@ -136,7 +136,7 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
     # 5. Extract options: parenthesized or bracketed (A)/(1)/(क) or letter A./B. (never bare numbers)
     opt_matches = list(
         re.finditer(
-            r"(?:^|\s|\n)(?:[\(\[]([A-Da-d1-4क-घ])[\)\]]|([A-Da-dक-घ])[\)\.\-\]])\s*",
+            r"(?:^|\s|\n|(?<=[^\s\(\[]))(?:[\(\[]([A-Da-d1-4क-घ])[\)\]]|([A-Da-dक-घ])[\)\.\-\]])\s*",
             content,
         )
     )
@@ -150,6 +150,9 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
             clean_opt = re.sub(r"\s+", " ", content[start:end]).strip()
             options.append(clean_opt)
     else:
+        # If no 4 options and no answer and no explanation, it is preamble/header text
+        if ans_idx == -1 and not explanation:
+            return None
         # Fallback line-by-line options
         lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
         if len(lines) >= 5:
@@ -223,11 +226,23 @@ def parse_text_zero_api(raw_text: str) -> list[dict[str, Any]]:
     if not clean_text:
         return []
 
-    # Prepend newline so Question 1 at index 0 also splits cleanly if needed
-    blocks = re.split(
-        r"(?:^|\n|\r\n)\s*(?=(?:Q(?:uestion)?\.?\s*\d+|\d{1,4}[\.\)]|प्र(?:श्न)?\.?\s*\d+)\s+)",
+    # 1. Strip trailing ANSWER KEY / उत्तर कुंजी section so table rows don't get parsed as questions
+    ans_key_cut = re.search(
+        r"(?:^|\n|\r\n)\s*(?:ANSWER\s*KEY|उत्तर\s*कुंजी)",
         clean_text,
+        re.IGNORECASE,
     )
+    if ans_key_cut:
+        clean_text = clean_text[: ans_key_cut.start()].strip()
+
+    # 2. Smart split pattern: prioritize explicit question prefixes (प्र. or Q.) if present
+    pra_count = len(re.findall(r"(?:^|\n|\r\n)\s*(?:प्र(?:श्न)?\.?\s*\d+|Q(?:uestion)?\.?\s*\d+)", clean_text))
+    if pra_count >= 5:
+        split_pattern = r"(?:^|\n|\r\n)\s*(?=(?:प्र(?:श्न)?\.?\s*\d+|Q(?:uestion)?\.?\s*\d+)[\.\)]?\s*)"
+    else:
+        split_pattern = r"(?:^|\n|\r\n)\s*(?=(?:Q(?:uestion)?\.?\s*\d+|\d{1,4}[\.\)]|प्र(?:श्न)?\.?\s*\d+)[\.\)]?\s+)"
+
+    blocks = re.split(split_pattern, clean_text)
 
     extracted: list[dict[str, Any]] = []
     for b in blocks:
