@@ -24,8 +24,12 @@ from firebase_cloudinary import (
 )
 from pdf_parser import (
     get_sample_csv_template,
+    merge_bilingual_questions,
+    parse_docx_zero_api,
     parse_excel_csv_zero_api,
     parse_pdf_zero_api,
+    parse_text_zero_api,
+    pdf_has_broken_hindi_glyphs,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -170,8 +174,8 @@ def _render_question_editor(idx: int, q: dict[str, Any], cloudinary_cfg: dict[st
                 except Exception as exc:
                     st.error(f"Upload failed: {exc}")
 
-        # Options
-        raw_opts = q.get("options", ["", "", "", ""])
+        # Options (Primary / Hindi + Optional English)
+        raw_opts = q.get("options_hi") or q.get("options", ["", "", "", ""])
         while len(raw_opts) < 4:
             raw_opts.append("")
 
@@ -180,12 +184,29 @@ def _render_question_editor(idx: int, q: dict[str, Any], cloudinary_cfg: dict[st
         for o_idx in range(4):
             with opt_cols[o_idx]:
                 val = st.text_input(
-                    f"Option {_option_label(o_idx)}",
+                    f"Option {_option_label(o_idx)} (HI)",
                     value=str(raw_opts[o_idx]),
                     key=f"q_{idx}_opt_{o_idx}",
                 )
                 updated_options.append(val)
         q["options"] = updated_options
+        q["options_hi"] = updated_options
+
+        raw_opts_en = q.get("options_en") or []
+        if raw_opts_en:
+            while len(raw_opts_en) < 4:
+                raw_opts_en.append("")
+            opt_en_cols = st.columns(4)
+            updated_options_en: list[str] = []
+            for o_idx in range(4):
+                with opt_en_cols[o_idx]:
+                    val_en = st.text_input(
+                        f"Option {_option_label(o_idx)} (EN)",
+                        value=str(raw_opts_en[o_idx]),
+                        key=f"q_{idx}_opt_en_{o_idx}",
+                    )
+                    updated_options_en.append(val_en)
+            q["options_en"] = updated_options_en
 
         # Correct answer & explanation
         ans_col1, ans_col2 = st.columns([1, 3])
@@ -201,7 +222,19 @@ def _render_question_editor(idx: int, q: dict[str, Any], cloudinary_cfg: dict[st
                 key=f"q_ans_{idx}",
             )
         with ans_col2:
-            q["explanation"] = st.text_input("Explanation / Solution", value=q.get("explanation", ""), key=f"q_exp_{idx}")
+            exp_hi = st.text_input(
+                "Explanation (Hindi)",
+                value=q.get("explanation_hi") or q.get("explanation", ""),
+                key=f"q_exp_{idx}",
+            )
+            q["explanation"] = exp_hi
+            q["explanation_hi"] = exp_hi
+            if q.get("explanation_en") or q.get("options_en"):
+                q["explanation_en"] = st.text_input(
+                    "Explanation (English)",
+                    value=q.get("explanation_en", ""),
+                    key=f"q_exp_en_{idx}",
+                )
 
         q["subject"] = st.text_input("Subject / Topic", value=q.get("subject", "General"), key=f"q_subj_{idx}")
 
@@ -235,49 +268,135 @@ def _render_converter_tab(cloudinary_cfg: dict[str, str]) -> None:
 
     st.divider()
     st.subheader("2. Fast Question Import (Zero-API • Instant • 100% Free)")
-    st.info("💡 **Instant Extraction:** डिजिटल PDF या Excel / CSV फ़ाइल अपलोड करें, 0.05 सेकंड में सभी प्रश्न तैयार हो जाएँगे।")
+    st.info("💡 **शुद्ध हिंदी के लिए Tip:** Google Docs से **Word (.docx)** / **Text (.txt)** डाउनलोड करें या सीधे नीचे बॉक्स में **Copy-Paste** करें — 100% शुद्ध हिंदी बिना टूटे आएगी!")
 
-    f1, f2 = st.columns([3, 1])
-    with f1:
-        uploaded_file = st.file_uploader(
-            "Upload Digital PDF or Excel/CSV (Questions with A/B/C/D + Answer + Explanation)",
-            type=["pdf", "xlsx", "xls", "csv"],
+    import_method = st.radio(
+        "Import Method",
+        ["📁 Upload File (Word .docx / Text .txt / Excel / CSV / PDF)", "📋 Direct Copy-Paste Text (Best for Google Docs Hindi)"],
+        horizontal=True,
+    )
+
+    if "Upload File" in import_method:
+        f1, f2 = st.columns([3, 1])
+        with f1:
+            uploaded_file = st.file_uploader(
+                "Upload Word (.docx), Text (.txt), Excel/CSV, or Digital PDF",
+                type=["docx", "txt", "pdf", "xlsx", "xls", "csv"],
+            )
+        with f2:
+            st.markdown("**Sample Template**")
+            sample_csv = get_sample_csv_template()
+            st.download_button(
+                "📥 Download CSV Template",
+                data=sample_csv.encode("utf-8"),
+                file_name="testmitra_sample_questions.csv",
+                mime="text/csv",
+                help="इस टेम्पलेट में सवाल भरकर अपलोड करें, 1 सेकंड में 100 सवाल टेस्ट तैयार हो जाएंगे!",
+                use_container_width=True,
+            )
+
+        if st.button("⚡ Parse & Load Questions (Instant 0.05s)", type="primary", disabled=(uploaded_file is None)):
+            try:
+                fname = uploaded_file.name.lower()
+                fbytes = uploaded_file.getvalue()
+                if fname.endswith((".xlsx", ".xls", ".csv")):
+                    extracted = parse_excel_csv_zero_api(fbytes, uploaded_file.name)
+                    st.session_state["broken_hindi_pdf"] = False
+                elif fname.endswith(".docx"):
+                    extracted = parse_docx_zero_api(fbytes)
+                    st.session_state["broken_hindi_pdf"] = False
+                elif fname.endswith(".txt"):
+                    extracted = parse_text_zero_api(fbytes.decode("utf-8", errors="ignore"))
+                    st.session_state["broken_hindi_pdf"] = False
+                else:
+                    extracted = parse_pdf_zero_api(fbytes)
+                    st.session_state["broken_hindi_pdf"] = pdf_has_broken_hindi_glyphs(fbytes)
+
+                if not extracted:
+                    st.warning("No questions could be extracted. Please check the file formatting or use Direct Copy-Paste.")
+                else:
+                    st.session_state["extracted_questions"] = extracted
+                    st.success(f"✅ Instant Success! Extracted {len(extracted)} questions in 0.05 seconds!")
+                    st.rerun()
+            except Exception as exc:
+                st.error(f"Extraction failed: {exc}")
+                if "scanned image" in str(exc).lower():
+                    st.warning("⚠️ **Scanned PDF Notice:** इस PDF में सेलेक्टेबल टेक्स्ट नहीं मिला (स्कैंड इमेज)। कृपया Google Docs से Word (.docx) डाउनलोड करें या Direct Copy-Paste का उपयोग करें!")
+    else:
+        pasted_text = st.text_area(
+            "Paste Questions Directly Here (100% Pure Hindi Supported)",
+            height=220,
+            placeholder="1. उत्तर प्रदेश में गंगा नदी किस जिले से प्रवेश करती है? (A) सहारनपुर (B) बिजनौर (C) मुजफ्फरनगर (D) सोनभद्र\nउत्तर: (B) बिजनौर व्याख्या: गंगा नदी बिजनौर से प्रवेश करती है...",
         )
-    with f2:
-        st.markdown("**Sample Template**")
-        sample_csv = get_sample_csv_template()
-        st.download_button(
-            "📥 Download CSV Template",
-            data=sample_csv.encode("utf-8"),
-            file_name="testmitra_sample_questions.csv",
-            mime="text/csv",
-            help="इस टेम्पलेट में सवाल भरकर अपलोड करें, 1 सेकंड में 100 सवाल टेस्ट तैयार हो जाएंगे!",
-            use_container_width=True,
-        )
-
-    if st.button("⚡ Parse & Load Questions (Instant 0.05s)", type="primary", disabled=(uploaded_file is None)):
-        try:
-            fname = uploaded_file.name.lower()
-            fbytes = uploaded_file.getvalue()
-            if fname.endswith((".xlsx", ".xls", ".csv")):
-                extracted = parse_excel_csv_zero_api(fbytes, uploaded_file.name)
-            else:
-                extracted = parse_pdf_zero_api(fbytes)
-
+        if st.button("⚡ Parse Pasted Text (Instant 0.05s)", type="primary", disabled=not pasted_text.strip()):
+            extracted = parse_text_zero_api(pasted_text)
             if not extracted:
-                st.warning("No questions could be extracted. Please check the file formatting or use the CSV template.")
+                st.warning("No questions could be extracted. Make sure questions start with '1. ' and options have (A) (B) (C) (D).")
             else:
                 st.session_state["extracted_questions"] = extracted
-                st.success(f"✅ Instant Success! Extracted {len(extracted)} questions in 0.05 seconds!")
+                st.success(f"✅ Instant Success! Extracted {len(extracted)} questions with 100% pure Hindi!")
                 st.rerun()
-        except Exception as exc:
-            st.error(f"Extraction failed: {exc}")
-            if "scanned image" in str(exc).lower():
-                st.warning("⚠️ **Scanned PDF Notice:** इस PDF में सेलेक्टेबल टेक्स्ट नहीं मिला (स्कैंड इमेज)। कृपया ऊपर 'Download CSV Template' बटन से एक्सेल/सीएसवी शीट डाउनलोड करें और उसमें सवाल भरकर अपलोड करें!")
+
+    if st.session_state.get("broken_hindi_pdf"):
+        st.error(
+            "⚠️ **Google Docs PDF हिंदी मात्रा Warning:** आपकी अपलोड की गई PDF फ़ाइल के अंदर खुद Google Docs ने हिंदी की मात्राएँ (`ि`, `े`, `्र`) हटा दी हैं (जैसे `पदेश`, `म`, `कस`)। "
+            "100% शुद्ध हिंदी के लिए कृपया **PDF की जगह Google Docs से Word (`.docx`) डाउनलोड करें या ऊपर '📋 Direct Copy-Paste Text' का उपयोग करें!**"
+        )
 
     questions: list[dict[str, Any]] = st.session_state["extracted_questions"]
+
+    st.divider()
+    with st.expander("🌐 Step 2B: Add / Merge English Version (Testbook-Style Bilingual Switching)", expanded=True):
+        st.caption("पहले ऊपर Step 2 में Hindi प्रश्न लोड करें, फिर यहाँ उन्हीं प्रश्नों का English वर्शन पेस्ट या अपलोड करें — Q1 से Q1 अपने आप मर्ज हो जाएगा!")
+        if not questions:
+            st.info("👆 पहले ऊपर Step 2 में Hindi सवाल Upload या Paste करके Parse करें, फिर यहाँ English वर्शन Merge करें।")
+        merge_dir = st.radio(
+            "Target Language to Merge",
+            ["Merge English into Hindi questions (EN → HI)", "Merge Hindi into English questions (HI → EN)"],
+            horizontal=True,
+            key="merge_dir_radio",
+        )
+        sec_lang = "en" if "EN → HI" in merge_dir else "hi"
+        m_file = st.file_uploader(
+            "Upload Second Language File (Word .docx / Text .txt / PDF / CSV)",
+            type=["docx", "txt", "pdf", "xlsx", "xls", "csv"],
+            key="merge_file_uploader",
+        )
+        m_paste = st.text_area(
+            "Or Paste Second Language Questions Directly Here",
+            height=150,
+            key="merge_paste_area",
+            placeholder="1. Where does the Ganga river enter Uttar Pradesh? (A) Saharanpur (B) Bijnor (C) Muzaffarnagar (D) Sonbhadra\nAnswer: (B) Bijnor Explanation: ...",
+        )
+        if st.button("🔗 Merge Language Version (Q1 → Q1)", type="secondary", disabled=not questions):
+            try:
+                sec_qs: list[dict[str, Any]] = []
+                if m_paste.strip():
+                    sec_qs = parse_text_zero_api(m_paste)
+                elif m_file is not None:
+                    mfname = m_file.name.lower()
+                    mfbytes = m_file.getvalue()
+                    if mfname.endswith((".xlsx", ".xls", ".csv")):
+                        sec_qs = parse_excel_csv_zero_api(mfbytes, m_file.name)
+                    elif mfname.endswith(".docx"):
+                        sec_qs = parse_docx_zero_api(mfbytes)
+                    elif mfname.endswith(".txt"):
+                        sec_qs = parse_text_zero_api(mfbytes.decode("utf-8", errors="ignore"))
+                    else:
+                        sec_qs = parse_pdf_zero_api(mfbytes)
+
+                if not sec_qs:
+                    st.warning("Could not parse any questions from the second language input.")
+                else:
+                    merged_qs, m_count = merge_bilingual_questions(questions, sec_qs, secondary_lang=sec_lang)
+                    st.session_state["extracted_questions"] = merged_qs
+                    st.success(f"✅ Testbook-Style Bilingual Ready! Merged {m_count} / {len(questions)} questions.")
+                    st.rerun()
+            except Exception as exc:
+                st.error(f"Merge failed: {exc}")
+
     if not questions:
-        st.info("Upload an Excel, CSV, or Digital PDF file above to review, edit, and publish questions.")
+        st.info("Upload an Excel, CSV, Word (.docx), or Paste questions above to review, edit, and publish.")
         return
 
     st.divider()
@@ -337,13 +456,21 @@ def _render_converter_tab(cloudinary_cfg: dict[str, str]) -> None:
             # Build student app compatible test document
             clean_questions: list[dict[str, Any]] = []
             for i, q in enumerate(questions):
+                opts_hi = q.get("options_hi") or q.get("options", ["", "", "", ""])
+                opts_en = q.get("options_en") or []
+                exp_hi = q.get("explanation_hi") or q.get("explanation", "")
+                exp_en = q.get("explanation_en") or ""
                 clean_questions.append({
                     "id": f"q_{i + 1}",
                     "question_hi": q.get("question_hi") or q.get("question_en") or "",
                     "question_en": q.get("question_en") or q.get("question_hi") or "",
-                    "options": q.get("options", ["", "", "", ""]),
+                    "options": q.get("options", opts_hi),
+                    "options_hi": opts_hi,
+                    "options_en": opts_en,
                     "correct_index": int(q.get("correct_index", 0)),
-                    "explanation": q.get("explanation", ""),
+                    "explanation": exp_hi or exp_en,
+                    "explanation_hi": exp_hi,
+                    "explanation_en": exp_en,
                     "subject": q.get("subject", "General"),
                     "image_url": q.get("image_url", ""),
                 })
@@ -353,11 +480,14 @@ def _render_converter_tab(cloudinary_cfg: dict[str, str]) -> None:
                 "title": title,
                 "exam_name": exam_name,
                 "category": category,
+                "target_questions": len(clean_questions),
                 "total_questions": len(clean_questions),
+                "duration_mins": int(duration_mins),
                 "duration_minutes": int(duration_mins),
                 "positive_marks": float(positive_marks),
                 "negative_marks": float(negative_marks),
                 "is_free": bool(is_free),
+                "is_active": True,
                 "status": "published",
                 "questions": clean_questions,
                 "created_at": now_iso,
@@ -396,9 +526,11 @@ def _render_manage_tests_tab() -> None:
         t_id = t["id"]
         q_count = len(t.get("questions", [])) or t.get("total_questions", 0)
         is_free = t.get("is_free", True)
-        duration = t.get("duration_minutes", 120)
+        is_pinned = bool(t.get("is_pinned", False))
+        duration = t.get("duration_minutes") or t.get("duration_mins", 120)
 
-        with st.expander(f"📘 {t.get('title', 'Untitled')} • {t.get('exam_name', 'General')} ({q_count} Questions • {duration}m • {'FREE' if is_free else 'PAID'})"):
+        pin_badge = "📌 PINNED • " if is_pinned else ""
+        with st.expander(f"{pin_badge}📘 {t.get('title', 'Untitled')} • {t.get('exam_name', 'General')} ({q_count} Questions • {duration}m • {'FREE' if is_free else 'PAID'})"):
             col1, col2, col3 = st.columns([2, 1, 1])
             with col1:
                 st.write(f"**Category:** {t.get('category', 'General')}")
@@ -409,6 +541,11 @@ def _render_manage_tests_tab() -> None:
                 if new_free != is_free:
                     update_test_in_firestore(SERVICE_ACCOUNT_PATH, t_id, {"is_free": new_free})
                     st.success("Updated!")
+                    st.rerun()
+                new_pinned = st.checkbox("📌 Pin to Top", value=is_pinned, key=f"pin_{t_id}")
+                if new_pinned != is_pinned:
+                    update_test_in_firestore(SERVICE_ACCOUNT_PATH, t_id, {"is_pinned": new_pinned})
+                    st.success("Pin updated!")
                     st.rerun()
             with col3:
                 if st.button("🗑️ Delete Test", key=f"del_{t_id}", type="secondary"):
@@ -460,6 +597,92 @@ def _render_app_config_tab() -> None:
                 st.rerun()
             except Exception as exc:
                 st.error(f"Save failed: {exc}")
+
+    st.divider()
+    st.subheader("🗂️ Exam Categories Manager (Control Order & Top #1)")
+    st.caption("यहाँ से तय करें कि Website और App पर कौन-सा Exam सबसे ऊपर (#1) दिखेगा और कौन-सी Categories दिखानी या जोड़नी हैं।")
+
+    categories: list[dict[str, Any]] = list(cfg.get("exam_categories") or [
+        {"name": "UPSSSC PET", "tag": "UPSSSC", "order": 1, "active": True},
+        {"name": "UPPSC RO/ARO", "tag": "UPPSC", "order": 2, "active": True},
+        {"name": "UP Police Constable/SI", "tag": "UP Police", "order": 3, "active": True},
+        {"name": "UPTET / SuperTET", "tag": "Teaching", "order": 4, "active": True},
+    ])
+    categories.sort(key=lambda c: int(c.get("order", 99)))
+
+    updated_cats: list[dict[str, Any]] = []
+    for idx, cat in enumerate(categories):
+        c1, c2, c3, c4, c5, c6 = st.columns([2.2, 1.5, 1.0, 0.9, 1.0, 0.8])
+        with c1:
+            c_name = st.text_input("Exam Name", value=str(cat.get("name", "")), key=f"cat_name_{idx}")
+        with c2:
+            c_tag = st.text_input("Short Tag / Chip", value=str(cat.get("tag", "")), key=f"cat_tag_{idx}")
+        with c3:
+            c_order = st.number_input("Order", min_value=1, max_value=99, value=int(cat.get("order", idx + 1)), key=f"cat_ord_{idx}")
+        with c4:
+            st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+            c_active = st.checkbox("Show", value=bool(cat.get("active", True)), key=f"cat_act_{idx}")
+        with c5:
+            st.markdown("<div style='height:24px'></div>", unsafe_allow_html=True)
+            if st.button("⬆️ Top #1", key=f"cat_top_{idx}"):
+                reordered = []
+                for j, item in enumerate(categories):
+                    item_copy = dict(item)
+                    item_copy["order"] = 1 if j == idx else (int(item.get("order", j + 1)) + 1)
+                    reordered.append(item_copy)
+                reordered.sort(key=lambda x: int(x["order"]))
+                for k, item in enumerate(reordered):
+                    item["order"] = k + 1
+                save_app_config(SERVICE_ACCOUNT_PATH, {"exam_categories": reordered})
+                st.success(f"'{c_name}' को #1 Top पर सेट कर दिया गया!")
+                st.rerun()
+        with c6:
+            st.markdown("<div style='height:24px'></div>", unsafe_allow_html=True)
+            if st.button("🗑️", key=f"cat_del_{idx}", help="Delete category"):
+                remaining = [dict(item) for j, item in enumerate(categories) if j != idx]
+                save_app_config(SERVICE_ACCOUNT_PATH, {"exam_categories": remaining})
+                st.success("Category removed!")
+                st.rerun()
+
+        updated_cats.append({
+            "name": c_name.strip(),
+            "tag": c_tag.strip() or c_name.strip(),
+            "order": int(c_order),
+            "active": bool(c_active),
+        })
+
+    if st.button("💾 Save All Categories & Order to Live App", type="primary"):
+        try:
+            updated_cats.sort(key=lambda x: int(x["order"]))
+            save_app_config(SERVICE_ACCOUNT_PATH, {"exam_categories": updated_cats})
+            st.success("✅ Exam Categories और Top Order लाइव Website & App में सेव हो गए!")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Failed to save categories: {exc}")
+
+    with st.form("add_exam_category_form"):
+        st.markdown("#### ➕ Add New Exam Category")
+        ac1, ac2, ac3 = st.columns([2, 1.5, 1])
+        with ac1:
+            new_name = st.text_input("New Exam Name (e.g. UP Lekhpal, SSC GD)")
+        with ac2:
+            new_tag = st.text_input("Short Tag (e.g. Lekhpal, SSC)")
+        with ac3:
+            new_order = st.number_input("Priority Order", min_value=1, max_value=99, value=len(categories) + 1)
+        if st.form_submit_button("➕ Add & Save Category"):
+            if not new_name.strip():
+                st.warning("Please enter an Exam Name.")
+            else:
+                categories.append({
+                    "name": new_name.strip(),
+                    "tag": new_tag.strip() or new_name.strip(),
+                    "order": int(new_order),
+                    "active": True,
+                })
+                categories.sort(key=lambda x: int(x["order"]))
+                save_app_config(SERVICE_ACCOUNT_PATH, {"exam_categories": categories})
+                st.success(f"✅ Added '{new_name.strip()}' to live app!")
+                st.rerun()
 
 
 def _render_error_reports_tab() -> None:
