@@ -134,50 +134,43 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
     ).strip()
 
     # 5. Extract options: parenthesized or bracketed (A)/(B)/(C)/(D) or (1)/(2)/(3)/(4) or (क)/(ख)/(ग)/(घ)
-    opt_matches = list(
-        re.finditer(
-            r"[\(\[]([A-Da-d1-4क-घ])[\)\]]\s*",
-            content,
-        )
-    )
+    # Prefer options that start on newlines (avoids matching 'अभिकथन (A)' or '(A) और (R)' inside assertion-reason questions)
+    nl_matches = list(re.finditer(r"(?:^|\n)\s*[\(\[]([A-Da-d1-4क-घ])[\)\]]\s*", content))
+    nl_letters = [m.group(1).upper() for m in nl_matches]
+    if nl_letters == ["A", "B", "C", "D"] or nl_letters[-4:] == ["A", "B", "C", "D"]:
+        chosen_matches = nl_matches[-4:]
+    else:
+        opt_matches = list(re.finditer(r"[\(\[]([A-Da-d1-4क-घ])[\)\]]\s*", content))
+        valid_combos = []
+        for i_a, m_a in enumerate(opt_matches):
+            if m_a.group(1).upper() == "A":
+                for i_b in range(i_a + 1, len(opt_matches)):
+                    if opt_matches[i_b].group(1).upper() == "B":
+                        for i_c in range(i_b + 1, len(opt_matches)):
+                            if opt_matches[i_c].group(1).upper() == "C":
+                                for i_d in range(i_c + 1, len(opt_matches)):
+                                    if opt_matches[i_d].group(1).upper() == "D":
+                                        valid_combos.append([m_a, opt_matches[i_b], opt_matches[i_c], opt_matches[i_d]])
+        if valid_combos:
+            def score_combo(c):
+                s = 0
+                for m in c:
+                    start = m.start()
+                    if start == 0 or content[start - 1] == "\n":
+                        s += 10
+                    elif content[max(0, start - 2):start] == "\n ":
+                        s += 10
+                return s + c[0].start() * 0.001
+            chosen_matches = max(valid_combos, key=score_combo)
+        else:
+            chosen_matches = []
 
-    # Strictly search for sequenced options (A -> B -> C -> D) to avoid picking up (D) from (HDD) or (Veld)
-    letters = [m.group(1).upper() for m in opt_matches]
-    target_seq = ["A", "B", "C", "D"]
-    seq_indices: list[int] = []
-    curr_target = 0
-    for idx, l in enumerate(letters):
-        if curr_target < 4 and l == target_seq[curr_target]:
-            seq_indices.append(idx)
-            curr_target += 1
-
-    # Also handle 1, 2, 3, 4 and क, ख, ग, घ sequences if A, B, C, D not found
-    if len(seq_indices) < 4:
-        for alt_seq in [["1", "2", "3", "4"], ["क", "ख", "ग", "घ"]]:
-            seq_indices = []
-            curr_target = 0
-            for idx, l in enumerate(letters):
-                if curr_target < 4 and l == alt_seq[curr_target]:
-                    seq_indices.append(idx)
-                    curr_target += 1
-            if len(seq_indices) == 4:
-                break
-
-    if len(seq_indices) == 4:
-        chosen_matches = [opt_matches[i] for i in seq_indices]
+    if len(chosen_matches) == 4:
         q_text = content[: chosen_matches[0].start()].strip()
         options: list[str] = []
         for i in range(4):
             start = chosen_matches[i].end()
             end = chosen_matches[i + 1].start() if i + 1 < 4 else len(content)
-            clean_opt = re.sub(r"\s+", " ", content[start:end]).strip()
-            options.append(clean_opt)
-    elif len(opt_matches) >= 4:
-        q_text = content[: opt_matches[0].start()].strip()
-        options = []
-        for i in range(4):
-            start = opt_matches[i].end()
-            end = opt_matches[i + 1].start() if i + 1 < len(opt_matches) else len(content)
             clean_opt = re.sub(r"\s+", " ", content[start:end]).strip()
             options.append(clean_opt)
     else:
