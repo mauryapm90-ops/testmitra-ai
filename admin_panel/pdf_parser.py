@@ -193,10 +193,16 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
             q_text = content
             options = ["Option A", "Option B", "Option C", "Option D"]
 
-    q_clean = re.sub(r"\s+", " ", q_text).strip()
+    # Format question text cleanly: preserve linebreaks for statements I/II, match lists, etc.
+    q_lines = [ln.strip() for ln in q_text.splitlines() if ln.strip()]
+    q_clean = "\n\n".join(q_lines).strip()
     q_clean = re.sub(r"^[\s\.\-\:\)]+", "", q_clean).strip()
     if not q_clean:
         return None
+
+    # Format explanation cleanly: each numbered point on its own spaced line
+    exp_lines = [ln.strip() for ln in explanation.splitlines() if ln.strip()]
+    explanation_clean = "\n\n".join(exp_lines).strip()
 
     # Detect Hindi/English text
     has_hindi = bool(re.search(r"[\u0900-\u097F]", q_clean))
@@ -211,9 +217,9 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
         "options_hi": options if has_hindi else [],
         "options_en": options if not has_hindi else [],
         "correct_index": ans_idx,
-        "explanation": explanation,
-        "explanation_hi": explanation if has_hindi else "",
-        "explanation_en": explanation if not has_hindi else "",
+        "explanation": explanation_clean,
+        "explanation_hi": explanation_clean if has_hindi else "",
+        "explanation_en": explanation_clean if not has_hindi else "",
         "subject": "General",
     }
 
@@ -285,7 +291,15 @@ def parse_text_zero_api(raw_text: str) -> list[dict[str, Any]]:
 
 
 def parse_docx_zero_api(docx_bytes: bytes) -> list[dict[str, Any]]:
-    """Parse a Word (.docx) document exported from Google Docs/MS Word with 100% intact Hindi."""
+    """Parse a Word (.docx) document exported from Google Docs/MS Word with 100% intact Hindi & formatting."""
+    try:
+        import docx
+        doc = docx.Document(io.BytesIO(docx_bytes))
+        paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        return parse_text_zero_api("\n\n".join(paragraphs))
+    except Exception:
+        pass
+
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_bytes = zf.read("word/document.xml")
 
@@ -293,12 +307,17 @@ def parse_docx_zero_api(docx_bytes: bytes) -> list[dict[str, Any]]:
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     paragraphs: list[str] = []
     for p in root.findall(".//w:p", ns):
-        texts = [t.text for t in p.findall(".//w:t", ns) if t.text]
+        texts = []
+        for child in p.iter():
+            if child.tag.endswith("t") and child.text:
+                texts.append(child.text)
+            elif child.tag.endswith("br"):
+                texts.append("\n")
         line = "".join(texts).strip()
         if line:
             paragraphs.append(line)
 
-    return parse_text_zero_api("\n".join(paragraphs))
+    return parse_text_zero_api("\n\n".join(paragraphs))
 
 
 def parse_pdf_zero_api(pdf_bytes: bytes) -> list[dict[str, Any]]:
