@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import re
 from typing import Any
+import xml.etree.ElementTree as ET
+import zipfile
 
 import pandas as pd
 from pypdf import PdfReader
@@ -158,6 +160,7 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
             options = ["Option A", "Option B", "Option C", "Option D"]
 
     q_clean = re.sub(r"\s+", " ", q_text).strip()
+    q_clean = re.sub(r"^[\s\.\-\:\)]+", "", q_clean).strip()
     if not q_clean:
         return None
 
@@ -171,10 +174,85 @@ def parse_mcq_text_block(block: str) -> dict[str, Any] | None:
         "question_en": q_en or q_clean,
         "image_url": "",
         "options": options,
+        "options_hi": options if has_hindi else [],
+        "options_en": options if not has_hindi else [],
         "correct_index": ans_idx,
         "explanation": explanation,
+        "explanation_hi": explanation if has_hindi else "",
+        "explanation_en": explanation if not has_hindi else "",
         "subject": "General",
     }
+
+
+def merge_bilingual_questions(
+    primary_qs: list[dict[str, Any]],
+    secondary_qs: list[dict[str, Any]],
+    secondary_lang: str = "en",
+) -> tuple[list[dict[str, Any]], int]:
+    """Merge a second language version (Q1->Q1, Q2->Q2) into already loaded questions."""
+    merged_count = min(len(primary_qs), len(secondary_qs))
+    for i in range(merged_count):
+        p = primary_qs[i]
+        s = secondary_qs[i]
+        if secondary_lang == "en":
+            p["question_en"] = s.get("question_en") or s.get("question_hi") or p.get("question_en", "")
+            p["options_en"] = s.get("options_en") or s.get("options") or []
+            p["explanation_en"] = s.get("explanation_en") or s.get("explanation") or ""
+            if not p.get("options_hi"):
+                p["options_hi"] = p.get("options", [])
+            if not p.get("explanation_hi"):
+                p["explanation_hi"] = p.get("explanation", "")
+        else:
+            p["question_hi"] = s.get("question_hi") or s.get("question_en") or p.get("question_hi", "")
+            p["options_hi"] = s.get("options_hi") or s.get("options") or []
+            p["explanation_hi"] = s.get("explanation_hi") or s.get("explanation") or ""
+            if not p.get("options_en"):
+                p["options_en"] = p.get("options", [])
+            if not p.get("explanation_en"):
+                p["explanation_en"] = p.get("explanation", "")
+
+        if int(p.get("correct_index", -1)) == -1 and int(s.get("correct_index", -1)) != -1:
+            p["correct_index"] = int(s["correct_index"])
+
+    return primary_qs, merged_count
+
+
+def parse_text_zero_api(raw_text: str) -> list[dict[str, Any]]:
+    """Parse raw MCQ text (from TXT, DOCX, or direct copy-paste) into structured questions."""
+    clean_text = raw_text.replace("\x00", "").strip()
+    if not clean_text:
+        return []
+
+    # Prepend newline so Question 1 at index 0 also splits cleanly if needed
+    blocks = re.split(
+        r"(?:^|\n|\r\n)\s*(?=(?:Q(?:uestion)?\.?\s*\d+|\d{1,4}[\.\)]|प्र(?:श्न)?\.?\s*\d+)\s+)",
+        clean_text,
+    )
+
+    extracted: list[dict[str, Any]] = []
+    for b in blocks:
+        parsed = parse_mcq_text_block(b)
+        if parsed is not None:
+            extracted.append(parsed)
+
+    return extracted
+
+
+def parse_docx_zero_api(docx_bytes: bytes) -> list[dict[str, Any]]:
+    """Parse a Word (.docx) document exported from Google Docs/MS Word with 100% intact Hindi."""
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_bytes = zf.read("word/document.xml")
+
+    root = ET.fromstring(xml_bytes)
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    paragraphs: list[str] = []
+    for p in root.findall(".//w:p", ns):
+        texts = [t.text for t in p.findall(".//w:t", ns) if t.text]
+        line = "".join(texts).strip()
+        if line:
+            paragraphs.append(line)
+
+    return parse_text_zero_api("\n".join(paragraphs))
 
 
 def parse_pdf_zero_api(pdf_bytes: bytes) -> list[dict[str, Any]]:
@@ -186,23 +264,20 @@ def parse_pdf_zero_api(pdf_bytes: bytes) -> list[dict[str, Any]]:
         if txt.strip():
             all_pages_text.append(txt)
 
-    full_text = "\n".join(all_pages_text).replace("\x00", "")
+    full_text = "\n".join(all_pages_text)
     if not full_text.strip():
         raise ValueError(
             "This PDF appears to be a scanned image without selectable text. "
-            "Please upload a digital PDF or use the Excel/CSV template."
+            "Please upload a digital PDF, Word (.docx), Text (.txt), or Excel/CSV file."
         )
 
-    # Split into question blocks (handles space after newline, e.g. '\n 1. ')
-    blocks = re.split(
-        r"(?:\n|\r\n)\s*(?=(?:Q(?:uestion)?\.?\s*\d+|\d{1,4}[\.\)]|प्र(?:श्न)?\.?\s*\d+)\s+)",
-        full_text,
-    )
+    return parse_text_zero_api(full_text)
 
-    extracted: list[dict[str, Any]] = []
-    for b in blocks:
-        parsed = parse_mcq_text_block(b)
-        if parsed is not None:
-            extracted.append(parsed)
 
-    return extracted
+def pdf_has_broken_hindi_glyphs(pdf_bytes: bytes) -> bool:
+    """Return True if the PDF text layer contains null-byte glyph corruption (common in Google Docs Hindi PDFs)."""
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    for page in reader.pages[:3]:
+        if "\x00" in (page.extract_text() or ""):
+            return True
+    return False

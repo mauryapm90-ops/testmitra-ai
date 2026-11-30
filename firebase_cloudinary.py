@@ -152,9 +152,17 @@ def fetch_app_config(service_account_path: Path) -> dict[str, Any]:
     db = get_firestore_client(service_account_path)
     doc_ref = db.collection("app_config").document("home_config")
     snap = doc_ref.get()
+    default_categories = [
+        {"name": "UPSSSC PET", "tag": "UPSSSC", "order": 1, "active": True},
+        {"name": "UPPSC RO/ARO", "tag": "UPPSC", "order": 2, "active": True},
+        {"name": "UP Police Constable/SI", "tag": "UP Police", "order": 3, "active": True},
+        {"name": "UPTET / SuperTET", "tag": "Teaching", "order": 4, "active": True},
+    ]
     if snap.exists:
         data = snap.to_dict() or {}
         data["id"] = snap.id
+        if not data.get("exam_categories"):
+            data["exam_categories"] = default_categories
         return data
 
     # Default fallback configuration
@@ -169,6 +177,7 @@ def fetch_app_config(service_account_path: Path) -> dict[str, Any]:
         "notice_active": True,
         "notice_text": "🔥 All-UP Sunday Mega Mock Test Registration is Live! Practice with State Rank Predictor.",
         "notice_tag": "NEW",
+        "exam_categories": default_categories,
     }
 
 
