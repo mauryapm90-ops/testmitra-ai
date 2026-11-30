@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import importlib
 import json
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv, set_key
 import streamlit as st
+
+import firebase_cloudinary
+import pdf_parser
+
+importlib.reload(firebase_cloudinary)
+importlib.reload(pdf_parser)
 
 from firebase_cloudinary import (
     delete_test_from_firestore,
